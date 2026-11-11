@@ -185,6 +185,36 @@ def rpc(method, params):
         return None
 
 
+_pane_cache = []
+
+
+def pane_info():
+    """pane.get result for this pane ({} on failure), fetched once per run."""
+    if not _pane_cache:
+        reply = rpc("pane.get", {"pane_id": pane_id}) or {}
+        _pane_cache.append((reply.get("result") or {}).get("pane") or {})
+    return _pane_cache[0]
+
+
+def owns_pane(transcript_path):
+    """False when this Claude session is NOT the one herdr sees in the pane.
+
+    HERDR_PANE_ID is inherited by every child process. A `claude daemon`
+    started from a pane keeps that pane's env, and so do its pre-warmed
+    `bg-spare` / background sessions - their status lines then report into the
+    pane too, overwriting $convo with their own (usually empty) name, and the
+    sidebar flickers between the /rename title and the tab name.
+
+    herdr's own Claude integration records the session that really runs in the
+    pane (agent_session.value). Compare it with this transcript's session id
+    (the file name). Unknown on either side -> allow, so a brand-new session
+    still reports before herdr has picked it up.
+    """
+    owner = ((pane_info().get("agent_session") or {}).get("value") or "").strip()
+    mine = os.path.splitext(os.path.basename(transcript_path or ""))[0]
+    return not owner or not mine or owner == mine
+
+
 def custom_title(transcript_path):
     """The session name a HUMAN set via /rename, or None.
 
@@ -226,11 +256,7 @@ def tab_label():
     var is set when the pane is created and goes stale if the pane is moved to
     another tab.
     """
-    tab_id = ""
-    pane = rpc("pane.get", {"pane_id": pane_id})
-    if pane:
-        tab_id = (pane.get("result") or {}).get("pane", {}).get("tab_id") or ""
-    tab_id = tab_id or os.environ.get("HERDR_TAB_ID") or ""
+    tab_id = pane_info().get("tab_id") or os.environ.get("HERDR_TAB_ID") or ""
     if not tab_id:
         return None
     tab = rpc("tab.get", {"tab_id": tab_id})
@@ -267,6 +293,9 @@ def build_quota(pct_raw, reset_raw):
         return "quota_warn", clip(text, WIDTH)
     return "quota_ok", clip(text, WIDTH)
 
+
+if not owns_pane(os.environ.get("CLAUDE_META_TRANSCRIPT", "")):
+    raise SystemExit(0)
 
 tokens = {
     "convo": build_convo(os.environ.get("CLAUDE_META_TRANSCRIPT", "")),
